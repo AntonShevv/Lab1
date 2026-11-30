@@ -56,3 +56,11 @@ packages/
 # Linux
 *.pid
 *.sock
+# ЛР №8: секреты и образы Docker
+.env
+
+# ЛР №9: рабочий Secret с паролем (образец — k8s/secret.example.yaml)
+k8s/secret.yaml
+
+# ЛР №10: результаты тестов Jenkins (TRX)
+Tests/TestResults/

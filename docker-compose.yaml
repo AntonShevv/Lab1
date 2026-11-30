@@ -1,0 +1,70 @@
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: flowershop-db
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+      MSSQL_PID: "Express"
+    ports:
+      - "${MSSQL_PORT:-1433}:1433"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    networks:
+      - flowershop-net
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "SELECT 1" -b > /dev/null
+          || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -Q "SELECT 1" -b > /dev/null
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+
+  server:
+    build:
+      context: .
+      dockerfile: Server/Dockerfile
+    image: flowershop-server:lab8
+    container_name: flowershop-server
+    environment:
+      SERVER_PREFIX: "http://+:3000/"
+      APP_MODE: "${APP_MODE:-compose}"
+      PRIMARY_CONNECTION_STRING: "Server=db,1433;Database=FlowerShop;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;Encrypt=False;"
+      REPLICA_CONNECTION_STRING: "Server=db,1433;Database=FlowerShop_Replica;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;Encrypt=False;"
+      DB_RETRY_COUNT: "30"
+      DB_RETRY_DELAY_SECONDS: "3"
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - flowershop-net
+    restart: unless-stopped
+
+  client:
+    build:
+      context: .
+      dockerfile: Client/Dockerfile
+    image: flowershop-client:lab8
+    container_name: flowershop-client
+    profiles: ["client"]
+    environment:
+      SERVER_URL: "http://server:3000/"
+    depends_on:
+      - server
+    networks:
+      - flowershop-net
+    stdin_open: true
+    tty: true
+
+networks:
+  flowershop-net:
+    driver: bridge
+
+volumes:
+  mssql-data:

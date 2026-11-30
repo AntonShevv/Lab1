@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flowershop-server
+  labels:
+    app: flowershop-server
+    lab: "9"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flowershop-server
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: flowershop-server
+    spec:
+      containers:
+        - name: server
+          image: flowershop-server:lab9
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: SERVER_PREFIX
+              value: "http://+:3000/"
+            - name: APP_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: flowershop-config
+                  key: APP_MODE
+            - name: PRIMARY_CONNECTION_STRING
+              valueFrom:
+                secretKeyRef:
+                  name: flowershop-secret
+                  key: primary-connection-string
+            - name: REPLICA_CONNECTION_STRING
+              valueFrom:
+                secretKeyRef:
+                  name: flowershop-secret
+                  key: replica-connection-string
+            - name: DB_RETRY_COUNT
+              value: "30"
+            - name: DB_RETRY_DELAY_SECONDS
+              value: "3"
+          readinessProbe:
+            tcpSocket:
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 3000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"

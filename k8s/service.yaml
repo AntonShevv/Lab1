@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: flowershop-server
+  labels:
+    app: flowershop-server
+    lab: "9"
+spec:
+  type: ClusterIP
+  selector:
+    app: flowershop-server
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+      protocol: TCP

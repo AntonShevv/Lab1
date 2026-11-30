@@ -9,8 +9,9 @@ namespace Server
     public class ResponseData
     {
         public bool Success { get; set; }
-        public string? Result { get; set; }
-        public string? Error { get; set; }
+        public string Result { get; set; }
+        public string Error { get; set; }
+        public string ServerTime { get; set; }
     }
 
 }

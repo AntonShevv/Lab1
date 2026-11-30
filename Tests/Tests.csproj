@@ -5,7 +5,14 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Без этого Microsoft.NET.Test.Sdk подставляет пустой автогенерируемый Main -->
+    <GenerateProgramFile>false</GenerateProgramFile>
+    <StartupObject>Tests.Program</StartupObject>
   </PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\Server\Server_Lock.csproj" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<PackageReference Include="xunit" Version="2.4.2" />

@@ -1,24 +1,26 @@
-﻿using System;
+﻿using Microsoft.EntityFrameworkCore;
+using Server.Classes.Logger;
+using Server.Data;
+using Server.PubSub;
+using Server.Services;
+using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
-using System.Threading.Tasks;
+using System.Text.Json.Serialization;
+using System.Threading;
 
 namespace Server
 {
     public class Actions
     {
-        private static List<Customer> customers = new List<Customer>();
-        private static List<Bouquet> bouquets = new List<Bouquet>();
-        private static List<Order> orders = new List<Order>();
-        private static List<Florist> florists = new List<Florist>();
-        private static List<Delivery> deliveries = new List<Delivery>();
-        private static int customerId = 1;
-        private static int bouquetId = 1;
-        private static int floristId = 1;
-        private static int orderId = 1;
-        private static int deliveryId = 1;
+        public static ReplicationService _replicationService = new();
+        private static readonly object _sync = new();
+
+        private static readonly JsonSerializerOptions EntityJsonOptions = new()
+        {
+            ReferenceHandler = ReferenceHandler.IgnoreCycles
+        };
 
         public static event Action<Order> OrderCreated;
         public static event Action<Order> BouquetPrepared;
@@ -26,175 +28,371 @@ namespace Server
         public static event Action<Order> DeliveryArranged;
 
         public Actions() { }
-        public string GetBouquets() => JsonSerializer.Serialize(bouquets);
-        public string GetCustomers() => JsonSerializer.Serialize(customers);
-        public string GetFlorists() => JsonSerializer.Serialize(florists);
-        public string GetOrders() => JsonSerializer.Serialize(orders);
 
-        public void InitializeData()
+        private string ReadWithFailover<T>(Func<AppDbContext, List<T>> query)
         {
-            customers.AddRange(new[] {
-                new Customer { Id = customerId++, Name = "Анна Петрова", Phone = "+375336482312", Email = "anna@gmail.com", Address = "ул. Ленина, 15" },
-                new Customer { Id = customerId++, Name = "Иван Сидоров", Phone = "+375336482231", Email = "ivan@gmail.com", Address = "ул. Скабин, 28" }
-            });
 
-            bouquets.AddRange(new[] {
-                new Bouquet { Id = bouquetId++, Name = "Романтический", Description = "Букет из красных роз", Price = 350, FlowersComposition = "25 красных роз", Quantity = 10 },
-                new Bouquet { Id = bouquetId++, Name = "Весенний", Description = "Яркий весенний букет", Price = 280, FlowersComposition = "Тюльпаны, нарциссы", Quantity = 8 },
-                new Bouquet { Id = bouquetId++, Name = "Эксклюзивный", Description = "Авторский букет", Price = 550, FlowersComposition = "Орхидеи, лилии", Quantity = 5 }
-            });
+            if (_replicationService.IsPrimaryAvailable)
+            {
+                try
+                {
+                    Console.WriteLine($"{DateTime.Now} Primary → CHECK");
+                    using var primaryDb = new PrimaryDbContext();
+                    var list = query(primaryDb);
+                    Console.WriteLine($"{DateTime.Now} Primary → AVAILABLE");
+                    Console.WriteLine($"{DateTime.Now} Request → SUCCESS (Primary)");
+                    return JsonSerializer.Serialize(list, EntityJsonOptions);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"{DateTime.Now} Primary → UNAVAILABLE: {ex.Message}");
+                    _replicationService.IsPrimaryAvailable = false;
+                }
+            }
+            else
+            {
+                Console.WriteLine($"{DateTime.Now} Primary → UNAVAILABLE (флаг)");
+            }
 
-            florists.AddRange(new[] {
-                new Florist { Id = floristId++, Name = "Дмитрий", Surname = "Иванов", Experience = 5, Specialty = "Свадебные букеты", IsAvailable = true },
-                new Florist { Id = floristId++, Name = "Мария", Surname = "Рыжова", Experience = 3, Specialty = "Композиции", IsAvailable = true }
-            });
+            Console.WriteLine($"{DateTime.Now} Failover → START");
+
+            if (_replicationService.IsReplicaAvailable)
+            {
+                try
+                {
+                    Console.WriteLine($"{DateTime.Now} Replica → CHECK");
+                    using var replicaDb = new ReplicaDbContext();
+                    var list = query(replicaDb);
+                    Console.WriteLine($"{DateTime.Now} Replica → AVAILABLE");
+                    Console.WriteLine($"{DateTime.Now} Request redirected to Replica");
+                    Console.WriteLine($"{DateTime.Now} Request → SUCCESS (Replica)");
+                    return JsonSerializer.Serialize(list, EntityJsonOptions);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"{DateTime.Now} Replica → UNAVAILABLE: {ex.Message}");
+                    _replicationService.IsReplicaAvailable = false;
+                }
+            }
+
+            throw new Exception("Оба экземпляра данных (Primary и Replica) недоступны");
         }
-        public string CreateOrder(string jsonData)
+
+        public string GetBouquets() => ReadWithFailover(db => db.Bouquets.AsNoTracking().ToList());
+        public string GetCustomers() => ReadWithFailover(db => db.Customers.AsNoTracking().ToList());
+        public string GetFlorists() => ReadWithFailover(db => db.Florists.AsNoTracking().ToList());
+        public string GetOrders() => ReadWithFailover(db => db.Orders
+            .Include(o => o.Customer)
+            .Include(o => o.Bouquet)
+            .Include(o => o.Florist)
+            .Include(o => o.Delivery)
+            .AsNoTracking().ToList());
+
+        public string CreateOrder(string jsonData, RequestData requestData)
         {
+            var data = JsonSerializer.Deserialize<CreateOrderData>(jsonData);
+            if (data == null) throw new Exception("Некорректные данные заказа");
+
+            Thread.Sleep(10000);
+
+            Order order;
+            bool isWritingToReplica = false;
+
+            lock (_sync)
+            {
+                Logger.Log(requestData, "LOCK");
+
+                AppDbContext db;
+                if (_replicationService.IsPrimaryAvailable)
+                {
+                    db = new PrimaryDbContext();
+                }
+                else if (_replicationService.IsReplicaAvailable)
+                {
+                    db = new ReplicaDbContext();
+                    isWritingToReplica = true;
+                    Logger.Log(requestData, "Primary UNAVAILABLE → запись перенаправлена в Replica");
+                }
+                else
+                {
+                    Logger.Log(requestData, "Оба экземпляра UNAVAILABLE");
+                    Logger.Log(requestData, "FAIL");
+                    Logger.Log(requestData, "UNLOCK");
+                    throw new Exception("Оба экземпляра данных недоступны");
+                }
+
+                using (db)
+                {
+                    var customer = db.Customers.FirstOrDefault(c => c.Id == data.CustomerId);
+                    if (customer == null)
+                    {
+                        Logger.Log(requestData, "FAIL");
+                        Logger.Log(requestData, "UNLOCK");
+                        throw new Exception($"Клиент с ID {data.CustomerId} не найден");
+                    }
+
+                    var bouquet = db.Bouquets.FirstOrDefault(b => b.Id == data.BouquetId);
+                    if (bouquet == null)
+                    {
+                        Logger.Log(requestData, "FAIL");
+                        Logger.Log(requestData, "UNLOCK");
+                        throw new Exception($"Букет с ID {data.BouquetId} не найден");
+                    }
+
+                    Logger.Log(requestData, $"Check bouquet: Available = {bouquet.Available}, Quantity = {bouquet.Quantity}");
+
+                    if (!bouquet.Available || bouquet.Quantity <= 0)
+                    {
+                        Logger.Log(requestData, "Available = 0");
+                        Logger.Log(requestData, "FAIL");
+                        Logger.Log(requestData, "UNLOCK");
+                        throw new Exception("Букет недоступен");
+                    }
+
+                    Logger.Log(requestData, "Available = 1");
+
+                    bouquet.Quantity--;
+                    bouquet.Available = bouquet.Quantity > 0;
+
+                    order = new Order
+                    {
+                        CustomerId = customer.Id,
+                        BouquetId = bouquet.Id,
+                        SpecialRequirements = data.SpecialRequirements ?? "",
+                        TotalPrice = bouquet.Price + 50,
+                        Status = "New",
+                        OrderDate = DateTime.Now
+                    };
+
+                    db.Orders.Add(order);
+                    db.SaveChanges();
+
+                    Logger.Log(requestData, isWritingToReplica ? "Replica → SUCCESS" : "Primary → SUCCESS");
+                    Logger.Log(requestData, "UNLOCK");
+                }
+            }
+
+            if (!isWritingToReplica)
+            {
+                _replicationService.ReplicateData(requestData.ClientId);
+            }
+
+            OrderCreated?.Invoke(order);
+
+            PubSubHost.Publish(new Event(Event.OrderCreated, order.Id, requestData.ClientId)
+                .With("CustomerId", order.CustomerId.ToString())
+                .With("BouquetId", order.BouquetId.ToString())
+                .With("TotalPrice", order.TotalPrice.ToString("0.00"))
+                .With("Status", order.Status));
+
+            return JsonSerializer.Serialize(new { OrderId = order.Id, Total = order.TotalPrice });
+        }
+        public string CustomizeBouquet(string jsonData, RequestData requestData)
+        {
+            var data = JsonSerializer.Deserialize<CustomizeData>(jsonData);
+            if (data == null) throw new Exception("Некорректные данные кастомизации");
+
+            Thread.Sleep(10000);
+
+            bool isReplica = !_replicationService.IsPrimaryAvailable && _replicationService.IsReplicaAvailable;
+            if (!_replicationService.IsPrimaryAvailable && !_replicationService.IsReplicaAvailable)
+                throw new Exception("Оба экземпляра недоступны");
+
+            using AppDbContext db = isReplica ? new ReplicaDbContext() : new PrimaryDbContext();
+            var order = db.Orders.Include(o => o.Bouquet).FirstOrDefault(o => o.Id == data.OrderId);
+            if (order == null) throw new Exception($"Заказ с ID {data.OrderId} не найден");
+
+            order.Bouquet!.FlowersComposition += $", + {data.Customization}";
+            order.Bouquet.Price += data.AdditionalPrice;
+            order.TotalPrice += data.AdditionalPrice;
+
+            db.SaveChanges();
+
+            if (!isReplica) _replicationService.ReplicateData(requestData.ClientId);
+
+            BouquetPrepared?.Invoke(order);
+
+            PubSubHost.Publish(new Event(Event.BouquetPrepared, order.Id, requestData.ClientId)
+                .With("Composition", order.Bouquet!.FlowersComposition)
+                .With("AdditionalPrice", data.AdditionalPrice.ToString("0.00"))
+                .With("NewPrice", order.TotalPrice.ToString("0.00")));
+
+            return JsonSerializer.Serialize(new { Message = "Букет изменен", NewPrice = order.TotalPrice });
+        }
+
+        public string AssignFlorist(string jsonData, RequestData requestData)
+        {
+            var data = JsonSerializer.Deserialize<AssignData>(jsonData);
+            if (data == null) throw new Exception("Некорректные данные назначения");
+
+            Thread.Sleep(10000);
+
+            bool isReplica = !_replicationService.IsPrimaryAvailable && _replicationService.IsReplicaAvailable;
+            if (!_replicationService.IsPrimaryAvailable && !_replicationService.IsReplicaAvailable)
+                throw new Exception("Оба экземпляра недоступны");
+
+            using AppDbContext db = isReplica ? new ReplicaDbContext() : new PrimaryDbContext();
+            var order = db.Orders.FirstOrDefault(o => o.Id == data.OrderId);
+            if (order == null) throw new Exception($"Заказ с ID {data.OrderId} не найден");
+
+            var florist = db.Florists.FirstOrDefault(f => f.Id == data.FloristId && f.IsAvailable);
+            if (florist == null) throw new Exception($"Флорист с ID {data.FloristId} не найден или недоступен");
+
+            order.FloristId = florist.Id;
+            order.Status = "Processing";
+            db.SaveChanges();
+
+            if (!isReplica) _replicationService.ReplicateData(requestData.ClientId);
+
+            FloristAssigned?.Invoke(order);
+
+            PubSubHost.Publish(new Event(Event.FloristAssigned, order.Id, requestData.ClientId)
+                .With("FloristId", florist.Id.ToString())
+                .With("FloristName", $"{florist.Name} {florist.Surname}")
+                .With("Status", order.Status));
+
+            return JsonSerializer.Serialize(new { Message = $"Назначен флорист {florist.Name} {florist.Surname}" });
+        }
+
+        public string ArrangeDelivery(string jsonData, RequestData requestData)
+        {
+            var data = JsonSerializer.Deserialize<DeliveryData>(jsonData);
+            if (data == null) throw new Exception("Некорректные данные доставки");
+            if (string.IsNullOrEmpty(data.Address)) throw new Exception("Адрес доставки не может быть пустым");
+
+            Thread.Sleep(10000);
+
+            bool isReplica = !_replicationService.IsPrimaryAvailable && _replicationService.IsReplicaAvailable;
+            if (!_replicationService.IsPrimaryAvailable && !_replicationService.IsReplicaAvailable)
+                throw new Exception("Оба экземпляра недоступны");
+
+            using AppDbContext db = isReplica ? new ReplicaDbContext() : new PrimaryDbContext();
+            var order = db.Orders.FirstOrDefault(o => o.Id == data.OrderId);
+            if (order == null) throw new Exception($"Заказ с ID {data.OrderId} не найден");
+
+            var delivery = new Delivery
+            {
+                OrderId = order.Id,
+                Address = data.Address,
+                DeliveryDate = data.DeliveryDate,
+                DeliveryCost = 50,
+                CourierName = data.CourierName ?? "",
+                CourierPhone = data.CourierPhone ?? "",
+                Notes = data.Notes ?? "",
+                Status = "Pending"
+            };
+
+            db.Deliveries.Add(delivery);
+            order.Status = "Delivered";
+            db.SaveChanges();
+
+            if (!isReplica) _replicationService.ReplicateData(requestData.ClientId);
+
+            DeliveryArranged?.Invoke(order);
+
+            PubSubHost.Publish(new Event(Event.DeliveryArranged, order.Id, requestData.ClientId)
+                .With("Address", delivery.Address)
+                .With("DeliveryDate", delivery.DeliveryDate.ToString("dd.MM.yyyy HH:mm"))
+                .With("CourierName", delivery.CourierName)
+                .With("DeliveryCost", delivery.DeliveryCost.ToString("0.00")));
+
+            return JsonSerializer.Serialize(new { Message = "Доставка организована", DeliveryId = delivery.Id, Date = delivery.DeliveryDate });
+        }
+
+        public string CreateOrderWithTransaction(string jsonData, RequestData requestData, bool simulateError = false)
+        {
+            var data = JsonSerializer.Deserialize<CreateOrderData>(jsonData);
+            if (data == null) throw new Exception("Некорректные данные заказа");
+
+            bool isReplica = !_replicationService.IsPrimaryAvailable && _replicationService.IsReplicaAvailable;
+            if (!_replicationService.IsPrimaryAvailable && !_replicationService.IsReplicaAvailable)
+                throw new Exception("Оба экземпляра данных недоступны");
+
+            using AppDbContext db = isReplica ? new ReplicaDbContext() : new PrimaryDbContext();
+            using var transaction = db.Database.BeginTransaction();
+
             try
             {
-                var data = JsonSerializer.Deserialize<CreateOrderData>(jsonData);
+                var customer = db.Customers.FirstOrDefault(c => c.Id == data.CustomerId)
+                    ?? throw new Exception($"Клиент с ID {data.CustomerId} не найден");
 
-                if (data == null)
-                    throw new Exception("Некорректные данные заказа");
+                var bouquet = db.Bouquets.FirstOrDefault(b => b.Id == data.BouquetId)
+                    ?? throw new Exception($"Букет с ID {data.BouquetId} не найден");
 
-                var customer = customers.FirstOrDefault(c => c.Id == data.CustomerId);
-                if (customer == null)
-                    throw new Exception($"Клиент с ID {data.CustomerId} не найден");
-
-                var bouquet = bouquets.FirstOrDefault(b => b.Id == data.BouquetId);
-                if (bouquet == null)
-                    throw new Exception($"Букет с ID {data.BouquetId} не найден");
-
-                if (bouquet.Quantity <= 0)
-                    throw new Exception("Букет отсутствует в наличии");
+                if (bouquet.Quantity <= 0) throw new Exception("Букет отсутствует в наличии");
 
                 var order = new Order
                 {
-                    Id = orderId++,
-                    Customer = customer,
-                    Bouquet = bouquet,
+                    CustomerId = customer.Id,
+                    BouquetId = bouquet.Id,
                     SpecialRequirements = data.SpecialRequirements ?? "",
                     TotalPrice = bouquet.Price + 50,
-                    Status = "New"
+                    Status = "New",
+                    OrderDate = DateTime.Now
                 };
 
+                db.Orders.Add(order);
+                db.SaveChanges();
+
+                Logger.Log(requestData, "Insert");
+                if (simulateError)
+                {
+                    Logger.Log(requestData, "Error");
+                    throw new Exception("Искусственная ошибка после Operation 1");
+                }
+
                 bouquet.Quantity--;
-                orders.Add(order);
+                bouquet.Available = bouquet.Quantity > 0;
+                db.SaveChanges();
+
+                Logger.Log(requestData, "Update");
+                transaction.Commit();
+                Logger.Log(requestData, "Commit");
+
+                if (!isReplica) _replicationService.ReplicateData(requestData.ClientId);
 
                 OrderCreated?.Invoke(order);
 
-                return JsonSerializer.Serialize(new { OrderId = order.Id, Total = order.TotalPrice });
+                PubSubHost.Publish(new Event(Event.OrderCreated, order.Id, requestData.ClientId)
+                    .With("CustomerId", order.CustomerId.ToString())
+                    .With("BouquetId", order.BouquetId.ToString())
+                    .With("TotalPrice", order.TotalPrice.ToString("0.00"))
+                    .With("Status", order.Status));
+
+                return JsonSerializer.Serialize(new { OrderId = order.Id, Total = order.TotalPrice, Committed = true });
             }
-            catch (JsonException)
+            catch (Exception ex)
             {
-                throw new Exception("Некорректный формат данных заказа");
+                transaction.Rollback();
+                Logger.Log(requestData, "Rollback");
+                throw new Exception($"Транзакция отката: {ex.Message}");
             }
         }
 
-        public string CustomizeBouquet(string jsonData)
+        public string GetTime(RequestData requestData, int artificialDelayMs = 0)
         {
-            try
+            DateTime serverTime = DateTime.Now;
+            Console.WriteLine($"{DateTime.Now} TIME_REQUEST");
+            Console.WriteLine($"Client ID: {requestData.ClientId}");
+            Console.WriteLine($"Server time: {serverTime:HH:mm:ss.fff}");
+
+            if (!string.IsNullOrEmpty(requestData.ClientTime) &&
+                DateTime.TryParse(requestData.ClientTime, null,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out DateTime clientTime))
             {
-                var data = JsonSerializer.Deserialize<CustomizeData>(jsonData);
-
-                if (data == null)
-                    throw new Exception("Некорректные данные кастомизации");
-
-                var order = orders.FirstOrDefault(o => o.Id == data.OrderId);
-                if (order == null)
-                    throw new Exception($"Заказ с ID {data.OrderId} не найден");
-
-                order.Bouquet.FlowersComposition += $", + {data.Customization}";
-                order.Bouquet.Price += data.AdditionalPrice;
-                order.TotalPrice += data.AdditionalPrice;
-
-                BouquetPrepared?.Invoke(order);
-
-                return JsonSerializer.Serialize(new { Message = "Букет изменен", NewPrice = order.TotalPrice });
+                TimeSpan drift = serverTime - clientTime;
+                Console.WriteLine($"Client time:  {clientTime:HH:mm:ss.fff}");
+                Console.WriteLine($"Разница:    {drift.TotalSeconds:+0.000;-0.000;0.000} сек");
             }
-            catch (JsonException)
+
+            if (artificialDelayMs > 0) Thread.Sleep(artificialDelayMs);
+
+            return JsonSerializer.Serialize(new
             {
-                throw new Exception("Некорректный формат данных кастомизации");
-            }
-        }
-
-        public string AssignFlorist(string jsonData)
-        {
-            try
-            {
-                var data = JsonSerializer.Deserialize<AssignData>(jsonData);
-
-                if (data == null)
-                    throw new Exception("Некорректные данные назначения");
-
-                var order = orders.FirstOrDefault(o => o.Id == data.OrderId);
-                if (order == null)
-                    throw new Exception($"Заказ с ID {data.OrderId} не найден");
-
-                var florist = florists.FirstOrDefault(f => f.Id == data.FloristId && f.IsAvailable);
-                if (florist == null)
-                    throw new Exception($"Флорист с ID {data.FloristId} не найден или недоступен");
-
-                order.Florist = florist;
-                florist.AssignedOrders.Add(order);
-                order.Status = "Processing";
-
-                FloristAssigned?.Invoke(order);
-
-                return JsonSerializer.Serialize(new { Message = $"Назначен флорист {florist.Name} {florist.Surname}" });
-            }
-            catch (JsonException)
-            {
-                throw new Exception("Некорректный формат данных назначения");
-            }
-        }
-
-        public string ArrangeDelivery(string jsonData)
-        {
-            try
-            {
-                var data = JsonSerializer.Deserialize<DeliveryData>(jsonData);
-
-                if (data == null)
-                    throw new Exception("Некорректные данные доставки");
-
-                var order = orders.FirstOrDefault(o => o.Id == data.OrderId);
-                if (order == null)
-                    throw new Exception($"Заказ с ID {data.OrderId} не найден");
-
-                if (string.IsNullOrEmpty(data.Address))
-                    throw new Exception("Адрес доставки не может быть пустым");
-
-                var delivery = new Delivery
-                {
-                    Id = deliveryId++,
-                    Address = data.Address,
-                    DeliveryDate = data.DeliveryDate,
-                    DeliveryCost = 50,
-                    CourierName = data.CourierName ?? "",
-                    CourierPhone = data.CourierPhone ?? "",
-                    Notes = data.Notes ?? "",
-                    Status = "Pending"
-                };
-
-                order.Delivery = delivery;
-                deliveries.Add(delivery);
-                order.Status = "Delivered";
-
-                DeliveryArranged?.Invoke(order);
-
-                return JsonSerializer.Serialize(new
-                {
-                    Message = "Доставка организована",
-                    DeliveryId = delivery.Id,
-                    Date = delivery.DeliveryDate
-                });
-            }
-            catch (JsonException)
-            {
-                throw new Exception("Некорректный формат данных доставки");
-            }
+                ServerTime = serverTime.ToString("o"),
+                ServerTimeShort = serverTime.ToString("HH:mm:ss.fff"),
+                ArtificialDelayMs = artificialDelayMs
+            });
         }
     }
 }

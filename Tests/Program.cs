@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Xunit;
 using Xunit.Sdk;
@@ -12,49 +13,42 @@ namespace Tests
             Console.Write("Нажмите Enter для запуска тестов...");
             Console.ReadLine();
 
+            var tests = new List<(string Name, Func<Task> Run)>();
+
             var testClass = new FlowerShopTests();
+            tests.Add(("HTTP: получение букетов", (Func<Task>)testClass.Test1));
+            tests.Add(("HTTP: два клиента одновременно", (Func<Task>)testClass.Test2));
+            tests.Add(("HTTP: параллельная обработка запросов", (Func<Task>)testClass.Test3));
+            tests.Add(("HTTP: повторное получение букетов", (Func<Task>)testClass.Test4));
 
-            try
-            {
-                await testClass.Test1();
-                Console.WriteLine("Тест 1 (Успешный сценарий) пройден");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Тест 1 провален: {ex.Message}");
-            }
+            tests.AddRange(new PubSubTests().GetAll());
 
-            try
-            {
-                await testClass.Test2();
-                Console.WriteLine("Тест 2 (Неизвестная операция) пройден");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Тест 2 провален: {ex.Message}");
-            }
+            tests.AddRange(new ClusterTests().GetAll());
 
-            try
-            {
-                await testClass.Test3();
-                Console.WriteLine("Тест 3 (Некорректные данные) пройден");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Тест 3 провален: {ex.Message}");
-            }
+            tests.AddRange(new ConfigurationTests().GetAll());
 
-            try
+            int passed = 0;
+            int failed = 0;
+
+            foreach (var (name, run) in tests)
             {
-                await testClass.Test4();
-                Console.WriteLine("Тест 4 (Недоступный сервер) пройден");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Тест 4 провален: {ex.Message}");
+                try
+                {
+                    await run();
+                    Console.WriteLine($"[OK]   {name}");
+                    passed++;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[FAIL] {name}: {ex.Message}");
+                    failed++;
+                }
             }
 
             testClass.Dispose();
+
+            Console.WriteLine();
+            Console.WriteLine($"Итого: пройдено {passed}, провалено {failed} из {tests.Count}");
 
             Console.WriteLine("\nНажмите Enter для выхода...");
             Console.ReadLine();

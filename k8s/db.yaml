@@ -1,0 +1,89 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: flowershop-mssql-data
+  labels:
+    app: flowershop-db
+    lab: "9"
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flowershop-db
+  labels:
+    app: flowershop-db
+    lab: "9"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flowershop-db
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: flowershop-db
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: mssql
+          image: mcr.microsoft.com/mssql/server:2022-latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: mssql
+              containerPort: 1433
+          env:
+            - name: ACCEPT_EULA
+              value: "Y"
+            - name: MSSQL_PID
+              value: "Express"
+            - name: MSSQL_SA_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: flowershop-secret
+                  key: mssql-sa-password
+          readinessProbe:
+            tcpSocket:
+              port: 1433
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 12
+          volumeMounts:
+            - name: data
+              mountPath: /var/opt/mssql
+          resources:
+            requests:
+              cpu: "1000m"
+              memory: "2Gi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: flowershop-mssql-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flowershop-db
+  labels:
+    app: flowershop-db
+    lab: "9"
+spec:
+  type: ClusterIP
+  selector:
+    app: flowershop-db
+  ports:
+    - name: mssql
+      port: 1433
+      targetPort: 1433
+      protocol: TCP

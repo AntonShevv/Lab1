@@ -1,0 +1,45 @@
+
+
+docker compose up --build -d
+docker compose logs -f server
+
+curl -s -X POST http://localhost:3000/ -H "Content-Type: application/json" \
+  -d '{"Operation":"GetAppInfo","Data":"","ClientId":"check"}'
+
+curl -s -X POST http://localhost:3000/ -H "Content-Type: application/json" \
+  -d '{"Operation":"GetBouquets","Data":"","ClientId":"check"}'
+
+docker compose run --rm client
+
+kubectl config use-context docker-desktop
+kubectl get nodes
+```
+
+
+kubectl create secret generic flowershop-secret \
+  --from-literal=mssql-sa-password="$MSSQL_SA_PASSWORD" \
+  --from-literal=primary-connection-string="Server=flowershop-db,1433;Database=FlowerShop;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=True;Encrypt=False;" \
+  --from-literal=replica-connection-string="Server=flowershop-db,1433;Database=FlowerShop_Replica;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=True;Encrypt=False;"
+
+kubectl apply -f k8s/configmap.yaml -f k8s/db.yaml -f k8s/deployment.yaml -f k8s/service.yaml
+
+kubectl get pods -w
+kubectl port-forward service/flowershop-server 3001:3000
+
+curl -s -X POST http://localhost:3001/ -H "Content-Type: application/json" \
+  -d '{"Operation":"GetAppInfo","Data":"","ClientId":"check"}'
+
+kubectl scale deployment flowershop-server --replicas=3
+kubectl get pods -l app=flowershop-server
+kubectl scale deployment flowershop-server --replicas=2
+kubectl scale deployment flowershop-server --replicas=3
+kubectl delete pod flowershop-server-9ccfd49bd-cczzj
+kubectl get pods -w      # Kubernetes создаст новый Pod
+kubectl patch configmap flowershop-config --type merge -p '{"data":{"APP_MODE":"kubernetes-updated"}}'
+kubectl rollout restart deployment/flowershop-server
+kubectl rollout status deployment/flowershop-server
+
+kubectl set image deployment/flowershop-server server=flowershop-server:lab9-missing
+kubectl get pods                      
+kubectl describe pod <имя>             
+kubectl rollout undo deployment/flowershop-server

@@ -1,0 +1,12 @@
+# Файлы, которые не нужны внутри Docker-образа.
+**/bin/
+**/obj/
+**/.vs/
+**/.git/
+.git
+.env
+*.md
+compose.yaml
+scripts/
+Tests/
+**/*.user
