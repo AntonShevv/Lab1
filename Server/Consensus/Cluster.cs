@@ -9,7 +9,7 @@ namespace Server.Consensus
         private readonly object _sync = new();
         private readonly Dictionary<int, ClusterNode> _nodes;
         private readonly ClusterTransport _transport;
-
+        private int test = 0;
         public Cluster(int nodeCount = 5)
         {
             if (nodeCount < 1)
