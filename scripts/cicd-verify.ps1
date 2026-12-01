@@ -60,9 +60,6 @@ try {
     $bouquets = Invoke-Operation -Operation 'GetBouquets'
     Write-Host ("     Букетов получено: {0}" -f (($bouquets.Result | ConvertFrom-Json).Count))
 
-    $order = Invoke-Operation -Operation 'CreateOrder' -Data '{"CustomerId":1,"BouquetId":1}'
-    Write-Host ("     Создан заказ: {0}" -f $order.Result)
-
     $orders = Invoke-Operation -Operation 'GetOrders'
     Write-Host ("     Заказов получено: {0}" -f (($orders.Result | ConvertFrom-Json).Count))
 

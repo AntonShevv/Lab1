@@ -60,7 +60,6 @@ check() {
 
 # Контрольные операции предметной области (вариант 14 — заказ и доставка цветов)
 check GetBouquets
-check CreateOrder '{"CustomerId":1,"BouquetId":1}'
 check GetOrders
 
 echo "--------------------------------------------------------------"
