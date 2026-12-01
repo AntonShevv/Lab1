@@ -43,7 +43,7 @@ pipeline {
 
         stage('Build') {
             steps {
-                runStep 'dotnet build ClientServerr.sln --configuration Release --no-restore'
+                runStep 'dotnet build ClientServer.sln --configuration Release --no-restore'
             }
         }
 
