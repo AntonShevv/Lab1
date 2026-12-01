@@ -62,7 +62,7 @@ pipeline {
 
         stage('Package') {
             steps {
-                runStep "docker build -f Serverrr/Dockerfile -t ${env.IMAGE_NAME}:${env.IMAGE_TAG} ."
+                runStep "docker build -f Server/Dockerfile -t ${env.IMAGE_NAME}:${env.IMAGE_TAG} ."
                 runStep "docker image inspect ${env.IMAGE_NAME}:${env.IMAGE_TAG} --format \"{{.Id}} {{.Created}} {{.Size}}\""
                 runStep "docker images ${env.IMAGE_NAME}"
             }
