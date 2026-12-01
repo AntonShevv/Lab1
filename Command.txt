@@ -1,4 +1,7 @@
 
+git add . 
+git commit -m ""
+git push origin main
 
 docker compose up --build -d
 docker compose logs -f server
